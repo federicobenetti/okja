@@ -1,0 +1,22 @@
+{
+  "nameplate": {
+    "model": "models/nameplate.scad",
+    "allowed_bases": ["oval", "rectangle"],
+    "font": "Liberation Sans:style=Bold",
+    "constraints": {
+      "max_characters": 25,
+      "min_base_width": 40,
+      "max_base_width": 120,
+      "base_depth": 24,
+      "preferred_font_size": 12,
+      "min_font_size": 9,
+      "margin": 3,
+      "corner_radius": 2,
+      "max_quantity": 100
+    },
+    "defaults": {
+      "base_height": 2,
+      "text_height": 2
+    }
+  }
+}
