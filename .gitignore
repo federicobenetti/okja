@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.stl
+*.zip
+/output/
+/orders/
+.streamlit/secrets.toml

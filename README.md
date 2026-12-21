@@ -13,6 +13,8 @@ Install:
 
 Extract this repository into a normal writable folder. Keep all its files together.
 
+The Debian-based development container installs OpenSCAD and Liberation Sans automatically when the container is created. If you have already opened the container, rebuild it to apply the updated setup.
+
 ### Launch without an IDE
 
 - **Windows:** double-click `run.bat`.
@@ -21,7 +23,7 @@ Extract this repository into a normal writable folder. Keep all its files togeth
 
 The launcher creates a local `.venv`, installs Streamlit on first use (internet required), and opens your default browser at a local address, normally http://localhost:8501. Subsequent launches reuse the environment. Leave the launcher window open while using the app; close it or press Ctrl+C to stop the server. The app binds only to `127.0.0.1` and disables Streamlit usage statistics.
 
-If OpenSCAD is not found, set `OPENSCAD_PATH` to the executable, not its folder. Example macOS/Linux:
+The app checks the OpenSCAD executable on `PATH` and common installation locations, including `/usr/bin/openscad` on Linux. If it is installed elsewhere, set `OPENSCAD_PATH` to the executable, not its folder. Example macOS/Linux:
 
 ```bash
 export OPENSCAD_PATH='/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD'
@@ -91,7 +93,7 @@ The minimum font size is **not** a minimum stroke-width guarantee. Glyph-by-glyp
 ## Repository layout
 
 ```text
-forma/
+okja/
   app.py                  Local Streamlit interface
   engine.py               CSV validation, measurement, fitting and STL export
   products.json           Product catalogue and constraints
@@ -142,4 +144,4 @@ Unit tests require no extra libraries. Rendering integration tests are skipped i
 
 ## Data and repository hygiene
 
-Keep this repository private if desired. Do not commit actual customer CSVs or manifests: use a separate local `orders/` folder (ignored by Git) or store them outside the repository. Generated STL/ZIP files and the virtual environment are ignored. A production ZIP contains personal names and order identifiers; handle it accordingly. This app has no database or external order API. It does not send orders to a cloud service.
+Keep this repository private if desired. Do not commit actual customer CSVs or manifests: use a separate local `orders/` folder (ignored by Git) or store them outside the repository. Generated STL/ZIP files, Python caches, and the virtual environment are ignored. A production ZIP contains personal names and order identifiers; handle it accordingly. This app has no database or external order API. It does not send orders to a cloud service.

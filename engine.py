@@ -140,6 +140,7 @@ def find_openscad() -> str:
             return found
         raise RenderError("OPENSCAD_PATH does not point to an executable file")
     candidates = [shutil.which("openscad"), shutil.which("openscad.com"),
+                  "/usr/bin/openscad",
                   "/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD",
                   str(Path.home() / "Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD")]
     if os.name == "nt":
