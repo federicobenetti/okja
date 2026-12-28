@@ -1,10 +1,25 @@
 {
   "nameplate": {
+    "label": "Nameplate",
+    "renderer": "nameplate",
     "model": "models/nameplate.scad",
-    "allowed_bases": ["oval", "rectangle"],
     "font": "Liberation Sans:style=Bold",
+    "fields": {
+      "name": {
+        "label": "Name",
+        "type": "text",
+        "validation": "name",
+        "max_length": 25
+      },
+      "base_type": {
+        "label": "Base shape",
+        "type": "select",
+        "options": ["oval", "rectangle"],
+        "default": "oval",
+        "required": true
+      }
+    },
     "constraints": {
-      "max_characters": 25,
       "min_base_width": 40,
       "max_base_width": 120,
       "base_depth": 24,

@@ -52,6 +52,61 @@ Use the executable that actually exists on your machine (`openscad.exe` is anoth
 
 **Important:** The exported STL files contain geometry in millimetres, not sliced G-code or a Bambu Studio project. Automatic plate layout, AMS colour assignment, slicing and print submission are intentionally out of scope. Do not send STL files directly to the printer.
 
+## SVG to STL
+
+Choose **SVG to STL** in the app to upload one SVG, preview it, and export one STL. The artwork is centered, scaled from its SVG dimensions, then extruded; the default thickness is 3 mm. Adjust the scale or thickness before generating. Uploads are limited to 5 MB, and the result is checked for valid STL geometry.
+
+OpenSCAD supports common filled SVG vector geometry; unsupported SVG features, open strokes, or empty designs may fail to render. The STL is a single-color mesh and does not preserve SVG colors. Import it into Bambu Studio and review the sliced preview before printing.
+
+## Product templates and custom orders
+
+The **Custom orders** workflow lets you select a product template, fill in its configured fields, add one or more items to a batch, validate them, and download the same production ZIP used by CSV orders. CSV and custom orders use the same validation, planning, rendering and manifest pipeline.
+
+`products.json` defines each product's label, renderer, OpenSCAD model, fields and defaults. The CSV template download includes the shared `order_id`, `product` and `quantity` columns plus the configured fields for all products. Each row needs the fields required by its selected product; other product columns can be left blank.
+
+For a new product that can be rendered directly by OpenSCAD, add a model file and a catalogue entry like:
+
+```json
+{
+  "keychain": {
+    "label": "Keychain",
+    "renderer": "openscad",
+    "model": "models/keychain.scad",
+    "defaults": {},
+    "fields": {
+      "shape": {
+        "label": "Shape",
+        "type": "select",
+        "options": ["round", "tag"],
+        "default": "round"
+      },
+      "width_mm": {
+        "label": "Width (mm)",
+        "type": "number",
+        "min": 15,
+        "max": 80,
+        "default": 35,
+        "parameter": "width"
+      },
+      "color": {
+        "label": "Color",
+        "type": "select",
+        "options": ["black", "white", "red"],
+        "default": "black",
+        "render": false
+      }
+    },
+    "constraints": {
+      "max_quantity": 100
+    }
+  }
+}
+```
+
+Supported field types are `text`, `select`, `number`, `integer` and `boolean`. Text fields can set `required`, `min_length`, and `max_length`; numeric fields can set `min`, `max`, and `step`; select fields set `options`; and fields can set a `default`. Fields without a default are required unless configured otherwise; a default makes a field optional unless `required: true` is set. A field's `parameter` maps it to a differently named OpenSCAD variable. Fields with `render: false` are retained in the order and manifest but are not passed to OpenSCAD. This is suitable for slicer/color metadata: STL files do not preserve color.
+
+The generic `openscad` renderer sends defaults and configured field values to the model as OpenSCAD `-D` parameters and validates the resulting STL. The nameplate continues to use its specialized text-measurement and physical-fit renderer. New products needing different geometry validation or planning rules require a corresponding renderer implementation in `engine.py`; adding a model file alone cannot supply those product-specific rules.
+
 ## Order CSV
 
 ```csv
@@ -100,11 +155,13 @@ okja/
   models/
     bases.scad            Interchangeable base modules
     nameplate.scad        Shared parametric nameplate
+    svg_extrusion.scad    SVG-to-STL extrusion template
   examples/
     orders.csv            Valid sample batch
     invalid_orders.csv    Physical-fit rejection examples
   tests/
     test_engine.py        Unit and OpenSCAD integration tests
+    test_app.py           Custom-order UI test
   requirements.txt        UI dependency
   run.command             macOS launcher (also works via bash on Linux)
   run.bat                 Windows launcher
@@ -140,7 +197,7 @@ Run tests:
 python -m unittest discover -s tests -v
 ```
 
-Unit tests require no extra libraries. Rendering integration tests are skipped if OpenSCAD is not installed. The repository was tested with OpenSCAD 2021.01 on Linux; the sample batch was rendered and its seven STL meshes checked for closed edges and single connected components. Python files were syntax-checked. The Streamlit UI, native Windows/macOS launchers, Bambu Studio import and physical printing were not executed in the build environment.
+Unit tests require no extra libraries. Rendering integration tests are skipped if OpenSCAD is not installed. The repository was tested with OpenSCAD 2021.01 on Linux; the sample batch was rendered and its seven STL meshes checked for closed edges and single connected components. The Streamlit UI, native Windows/macOS launchers, Bambu Studio import and physical printing are not covered by the engine tests.
 
 ## Data and repository hygiene
 

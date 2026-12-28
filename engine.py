@@ -17,14 +17,16 @@ import subprocess
 import tempfile
 import unicodedata
 import zipfile
-from dataclasses import dataclass
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 ROOT = Path(__file__).resolve().parent
 CATALOGUE = json.loads((ROOT / "products.json").read_text(encoding="utf-8"))
-REQUIRED = ("order_id", "product", "name", "base_type", "quantity")
+REQUIRED = ("order_id", "product", "quantity")
 MAX_CSV_BYTES = 1_000_000
+MAX_SVG_BYTES = 5_000_000
 MAX_BATCH_UNITS = 500
 Progress = Callable[[int, int, str], None]
 
@@ -42,23 +44,32 @@ class Order:
     row: int
     order_id: str
     product: str
-    name: str
-    base_type: str
+    parameters: dict[str, object]
     quantity: int
+
+    @property
+    def name(self) -> str:
+        return str(self.parameters.get("name", ""))
+
+    @property
+    def base_type(self) -> str:
+        return str(self.parameters.get("base_type", ""))
 
 
 @dataclass(frozen=True)
 class Plan:
     order: Order
-    width: float
-    depth: float
-    font_size: float
-    text_width: float
-    text_depth: float
-    center_x: float
-    center_y: float
-    scale: float
-    status: str
+    width: float | None = None
+    depth: float | None = None
+    font_size: float | None = None
+    text_width: float | None = None
+    text_depth: float | None = None
+    center_x: float = 0
+    center_y: float = 0
+    scale: float = 1
+    status: str = "Ready"
+    scad_parameters: dict[str, object] = field(default_factory=dict)
+    bounds: tuple[tuple[float, ...], tuple[float, ...]] | None = None
 
 
 def allowed_letter(c: str) -> bool:
@@ -78,6 +89,90 @@ def clean_name(value: str, limit: int) -> str:
     if re.search(r"[ '\u2019-]{2}", name):
         raise OrderError("Use single separators between name parts")
     return name
+
+
+def make_order(row: int, order_id: str, product: str,
+               values: dict[str, object], quantity: object) -> Order:
+    order_id = str(order_id).strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", order_id):
+        raise OrderError("Invalid order_id (use letters, digits, _ or -)")
+
+    product = str(product).strip().lower()
+    if product not in CATALOGUE:
+        raise OrderError(f"Unknown product: {product!r}")
+    spec = CATALOGUE[product]
+
+    quantity_text = str(quantity).strip()
+    max_quantity = spec.get("constraints", {}).get("max_quantity", MAX_BATCH_UNITS)
+    if (not re.fullmatch(r"[0-9]{1,3}", quantity_text)
+            or not 1 <= int(quantity_text) <= max_quantity):
+        raise OrderError(f"Quantity must be an integer from 1 to {max_quantity}")
+
+    parameters: dict[str, object] = {}
+    for key, definition in spec.get("fields", {}).items():
+        label = definition.get("label", key)
+        raw = values.get(key)
+        required = definition.get("required", "default" not in definition)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            if required:
+                raise OrderError(f"{label} is required")
+            if "default" not in definition:
+                continue
+            raw = definition["default"]
+
+        field_type = definition.get("type", "text")
+        if field_type == "text":
+            value: object = str(raw).strip()
+            if definition.get("validation") == "name":
+                value = clean_name(str(value), definition.get("max_length", 25))
+            elif len(str(value)) > definition.get("max_length", 500):
+                raise OrderError(f"{label} must be at most {definition['max_length']} characters")
+            if len(str(value)) < definition.get("min_length", 0):
+                raise OrderError(f"{label} must be at least {definition['min_length']} characters")
+        elif field_type == "select":
+            selected = str(raw).strip()
+            options = definition.get("options", [])
+            value = next((option for option in options
+                          if str(option).casefold() == selected.casefold()), None)
+            if value is None:
+                raise OrderError(f"Choose a valid {label.lower()}")
+        elif field_type == "number":
+            try:
+                value = float(raw)
+            except (TypeError, ValueError) as exc:
+                raise OrderError(f"{label} must be a number") from exc
+            if not math.isfinite(value):
+                raise OrderError(f"{label} must be a finite number")
+            if "min" in definition and value < definition["min"]:
+                raise OrderError(f"{label} must be at least {definition['min']}")
+            if "max" in definition and value > definition["max"]:
+                raise OrderError(f"{label} must be at most {definition['max']}")
+        elif field_type == "integer":
+            try:
+                if not re.fullmatch(r"-?[0-9]+", str(raw).strip()):
+                    raise ValueError
+                value = int(str(raw).strip())
+            except ValueError as exc:
+                raise OrderError(f"{label} must be an integer") from exc
+            if "min" in definition and value < definition["min"]:
+                raise OrderError(f"{label} must be at least {definition['min']}")
+            if "max" in definition and value > definition["max"]:
+                raise OrderError(f"{label} must be at most {definition['max']}")
+        elif field_type == "boolean":
+            normalized = str(raw).strip().lower()
+            if isinstance(raw, bool):
+                value = raw
+            elif normalized in {"true", "yes", "1"}:
+                value = True
+            elif normalized in {"false", "no", "0"}:
+                value = False
+            else:
+                raise OrderError(f"{label} must be true or false")
+        else:
+            raise OrderError(f"Unsupported field type {field_type!r} for {label}")
+        parameters[key] = value
+
+    return Order(row, order_id, product, parameters, int(quantity_text))
 
 
 def parse_csv(data: bytes) -> tuple[list[Order], list[str]]:
@@ -103,22 +198,9 @@ def parse_csv(data: bytes) -> tuple[list[Order], list[str]]:
                     raise OrderError("Incorrect number of CSV fields")
                 if not any((values[k] or "").strip() for k in REQUIRED):
                     continue
-                order_id = values["order_id"].strip()
-                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", order_id):
-                    raise OrderError("Invalid order_id (use letters, digits, _ or -)")
-                product = values["product"].strip().lower()
-                if product not in CATALOGUE:
-                    raise OrderError(f"Unknown product: {product!r}")
-                spec = CATALOGUE[product]
-                base = values["base_type"].strip().lower()
-                if base not in spec["allowed_bases"]:
-                    raise OrderError("Unsupported base; choose oval or rectangle")
-                name = clean_name(values["name"], spec["constraints"]["max_characters"])
-                quantity = values["quantity"].strip()
-                max_qty = spec["constraints"]["max_quantity"]
-                if not re.fullmatch(r"[0-9]{1,3}", quantity) or not 1 <= int(quantity) <= max_qty:
-                    raise OrderError(f"Quantity must be an integer from 1 to {max_qty}")
-                orders.append(Order(row, order_id, product, name, base, int(quantity)))
+                order = make_order(row, values["order_id"], values["product"], values,
+                                   values["quantity"])
+                orders.append(order)
             except OrderError as exc:
                 errors.append(f"CSV line {row}: {exc}")
     except (UnicodeDecodeError, csv.Error) as exc:
@@ -128,6 +210,17 @@ def parse_csv(data: bytes) -> tuple[list[Order], list[str]]:
     if sum(o.quantity for o in orders) > MAX_BATCH_UNITS:
         errors.append(f"Batch exceeds {MAX_BATCH_UNITS} units; split the CSV")
     return orders, errors
+
+
+def csv_template() -> bytes:
+    headers = list(REQUIRED)
+    for spec in CATALOGUE.values():
+        for key in spec.get("fields", {}):
+            if key not in headers:
+                headers.append(key)
+    output = io.StringIO(newline="")
+    csv.writer(output).writerow(headers)
+    return output.getvalue().encode("utf-8-sig")
 
 
 def find_openscad() -> str:
@@ -192,6 +285,61 @@ def stl_bounds(path: Path) -> tuple[tuple[float, ...], tuple[float, ...]]:
     return tuple(lo), tuple(hi)
 
 
+def validate_svg(data: bytes) -> None:
+    if not data:
+        raise OrderError("SVG file is empty")
+    if len(data) > MAX_SVG_BYTES:
+        raise OrderError("SVG file exceeds 5 MB")
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise OrderError(f"Invalid SVG XML: {exc}") from exc
+    if root.tag.rsplit("}", 1)[-1].lower() != "svg":
+        raise OrderError("Uploaded file is not an SVG")
+
+
+def svg_preview_markup(data: bytes) -> str:
+    validate_svg(data)
+    root = ET.fromstring(data)
+    namespace = root.tag[1:].split("}", 1)[0] if root.tag.startswith("{") else ""
+    if namespace:
+        ET.register_namespace("", namespace)
+
+    for parent in root.iter():
+        for child in list(parent):
+            if child.tag.rsplit("}", 1)[-1].lower() in {"script", "style", "foreignobject"}:
+                parent.remove(child)
+        for attribute, value in list(parent.attrib.items()):
+            name = attribute.rsplit("}", 1)[-1].lower()
+            normalized = value.strip().lower()
+            if name.startswith("on"):
+                del parent.attrib[attribute]
+            elif name in {"href", "src"} and normalized and not normalized.startswith("#"):
+                del parent.attrib[attribute]
+            elif "url(" in normalized and "url(#" not in normalized:
+                del parent.attrib[attribute]
+
+    return ET.tostring(root, encoding="unicode")
+
+
+def render_svg_stl(data: bytes, height_mm: float, scale_percent: float,
+                   executable: str) -> tuple[bytes, tuple[tuple[float, ...], tuple[float, ...]]]:
+    validate_svg(data)
+    if not math.isfinite(height_mm) or not 0.1 <= height_mm <= 50:
+        raise OrderError("Extrusion height must be between 0.1 and 50 mm")
+    if not math.isfinite(scale_percent) or not 1 <= scale_percent <= 1000:
+        raise OrderError("Scale must be between 1% and 1000%")
+
+    with tempfile.TemporaryDirectory(prefix="forma_svg_") as folder:
+        svg = Path(folder) / "design.svg"
+        output = Path(folder) / "design.stl"
+        svg.write_bytes(data)
+        render(executable, ROOT / "models" / "svg_extrusion.scad",
+               {"svg_path": str(svg.resolve()), "extrusion_height": height_mm,
+                "scale_factor": scale_percent / 100}, output)
+        return output.read_bytes(), stl_bounds(output)
+
+
 def fit_dimensions(base: str, text_width: float, text_depth: float, c: dict) -> tuple[float, float]:
     """Return (base width, text scale), maximizing text size before base size.
 
@@ -235,25 +383,47 @@ def plan_orders(orders: list[Order], executable: str, progress: Progress | None 
     cache = {}
     with tempfile.TemporaryDirectory(prefix="forma_measure_") as folder:
         for i, order in enumerate(orders, 1):
+            label = order.name or CATALOGUE[order.product].get("label", order.product)
             if progress:
-                progress(i, len(orders), f"Measuring {order.name}")
+                progress(i, len(orders), f"Preparing {label}")
             spec = CATALOGUE[order.product]
-            c = spec["constraints"]
-            key = (order.product, order.name)
             try:
-                if key not in cache:
-                    path = Path(folder) / f"text_{i}.stl"
-                    render(executable, ROOT/spec["model"], {"mode": "measure", "name": order.name,
-                           "font": spec["font"], "font_size": c["preferred_font_size"]}, path)
-                    cache[key] = stl_bounds(path)
-                lo, hi = cache[key]
-                tw, td = hi[0]-lo[0], hi[1]-lo[1]
-                width, scale = fit_dimensions(order.base_type, tw, td, c)
-                plans.append(Plan(order, width, c["base_depth"], c["preferred_font_size"]*scale,
-                                  tw*scale, td*scale, (lo[0]+hi[0])/2, (lo[1]+hi[1])/2, scale,
-                                  "Reduced font" if scale < 1 else "Standard font"))
+                renderer = spec.get("renderer")
+                if renderer == "openscad":
+                    scad_parameters = dict(spec.get("defaults", {}))
+                    for key, definition in spec.get("fields", {}).items():
+                        if definition.get("render", True) and key in order.parameters:
+                            scad_key = definition.get("parameter", key)
+                            if scad_key:
+                                scad_parameters[scad_key] = order.parameters[key]
+                    cache_key = (order.product, json.dumps(
+                        scad_parameters, sort_keys=True, ensure_ascii=False))
+                    if cache_key not in cache:
+                        path = Path(folder) / f"model_{i}.stl"
+                        render(executable, ROOT/spec["model"], scad_parameters, path)
+                        cache[cache_key] = stl_bounds(path)
+                    plans.append(Plan(
+                        order, status="Ready", scad_parameters=scad_parameters,
+                        bounds=cache[cache_key]))
+                elif renderer == "nameplate":
+                    c = spec["constraints"]
+                    key = (order.product, order.name)
+                    if key not in cache:
+                        path = Path(folder) / f"text_{i}.stl"
+                        render(executable, ROOT/spec["model"], {"mode": "measure", "name": order.name,
+                               "font": spec["font"], "font_size": c["preferred_font_size"]}, path)
+                        cache[key] = stl_bounds(path)
+                    lo, hi = cache[key]
+                    tw, td = hi[0]-lo[0], hi[1]-lo[1]
+                    width, scale = fit_dimensions(order.base_type, tw, td, c)
+                    plans.append(Plan(
+                        order, width, c["base_depth"], c["preferred_font_size"]*scale,
+                        tw*scale, td*scale, (lo[0]+hi[0])/2, (lo[1]+hi[1])/2, scale,
+                        "Reduced font" if scale < 1 else "Standard font"))
+                else:
+                    raise OrderError(f"Unsupported renderer {renderer!r}")
             except (OrderError, RenderError) as exc:
-                errors.append(f"CSV line {order.row} ({order.name}): {exc}")
+                errors.append(f"CSV line {order.row} ({label}): {exc}")
     return plans, errors
 
 
@@ -270,34 +440,56 @@ def generate_batch(plans: list[Plan], executable: str, progress: Progress | None
     writer = csv.writer(manifest)
     writer.writerow(["file", "csv_line", "order_id", "product", "name", "base_type", "unit",
                      "base_width_mm", "base_depth_mm", "font_size_mm", "base_height_mm",
-                     "text_height_mm", "status"])
+                     "text_height_mm", "status", "parameters_json"])
     with tempfile.TemporaryDirectory(prefix="forma_render_") as folder, zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as archive:
         cache = {}
         for i, plan in enumerate(plans, 1):
             o = plan.order
             spec = CATALOGUE[o.product]
-            c, d = spec["constraints"], spec["defaults"]
+            renderer = spec.get("renderer")
+            d = spec.get("defaults", {})
+            label = o.name or spec.get("label", o.product)
             if progress:
-                progress(i, len(plans), f"Rendering {o.name}")
-            key = (o.product, o.name, o.base_type)
+                progress(i, len(plans), f"Rendering {label}")
+            if renderer == "nameplate":
+                key = (o.product, o.name, o.base_type)
+            else:
+                key = (o.product, json.dumps(
+                    plan.scad_parameters, sort_keys=True, ensure_ascii=False))
             if key not in cache:
                 path = Path(folder) / f"model_{i}.stl"
-                params = {**d, "mode": "model", "name": o.name, "base_type": o.base_type,
-                          "font": spec["font"], "font_size": c["preferred_font_size"],
-                          "text_scale": plan.scale, "text_center": [plan.center_x, plan.center_y],
-                          "base_width": plan.width, "base_depth": plan.depth, "corner_radius": c["corner_radius"]}
+                if renderer == "nameplate":
+                    c = spec["constraints"]
+                    params = {**d, "mode": "model", "name": o.name, "base_type": o.base_type,
+                              "font": spec["font"], "font_size": c["preferred_font_size"],
+                              "text_scale": plan.scale, "text_center": [plan.center_x, plan.center_y],
+                              "base_width": plan.width, "base_depth": plan.depth,
+                              "corner_radius": c["corner_radius"]}
+                elif renderer == "openscad":
+                    params = plan.scad_parameters
+                else:
+                    raise RenderError(f"Unsupported renderer {renderer!r}")
                 render(executable, ROOT/spec["model"], params, path)
-                lo, hi = stl_bounds(path)
-                expected = (plan.width, plan.depth, d["base_height"]+d["text_height"])
-                if any(abs((b-a)-e) > 0.05 for a,b,e in zip(lo,hi,expected)) or abs(lo[2]) > 0.05:
-                    raise RenderError(f"Unexpected model dimensions for {o.name}")
-                cache[key] = path.read_bytes()
+                bounds = stl_bounds(path)
+                if renderer == "nameplate":
+                    expected = (plan.width, plan.depth, d["base_height"]+d["text_height"])
+                    if (any(abs((b-a)-e) > 0.05 for a, b, e in zip(*bounds, expected))
+                            or abs(bounds[0][2]) > 0.05):
+                        raise RenderError(f"Unexpected model dimensions for {label}")
+                cache[key] = (path.read_bytes(), bounds)
+            model_data, bounds = cache[key]
             for unit in range(1, o.quantity+1):
-                filename = f"models/{o.row:04d}_{o.order_id}_{slug(o.name)}_{o.base_type}_{unit:03d}.stl"
-                archive.writestr(filename, cache[key])
+                if renderer == "nameplate":
+                    filename_label = f"{slug(o.name)}_{o.base_type}"
+                else:
+                    filename_label = slug(o.name or o.product)
+                filename = f"models/{o.row:04d}_{o.order_id}_{filename_label}_{unit:03d}.stl"
+                archive.writestr(filename, model_data)
                 writer.writerow([filename, o.row, o.order_id, o.product, o.name, o.base_type, unit,
-                                 plan.width, plan.depth, round(plan.font_size, 2), d["base_height"],
-                                 d["text_height"], plan.status])
+                                 plan.width, plan.depth,
+                                 round(plan.font_size, 2) if plan.font_size is not None else "",
+                                 d.get("base_height", ""), d.get("text_height", ""), plan.status,
+                                 json.dumps(o.parameters, sort_keys=True, ensure_ascii=False)])
         archive.writestr("manifest.csv", manifest.getvalue().encode("utf-8-sig"))
     return result.getvalue()
 

@@ -1,16 +1,23 @@
 import csv
 import io
+import json
+import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from engine import (CATALOGUE, ROOT, OrderError, RenderError, clean_name, find_openscad,
-                    fit_dimensions, generate_batch, parse_csv, plan_orders)
+                    csv_template, fit_dimensions, generate_batch, make_order,
+                    parse_csv, plan_orders,
+                    render_svg_stl, svg_preview_markup, validate_svg)
 
 HEADER = "order_id,product,name,base_type,quantity\n"
 C = CATALOGUE["nameplate"]["constraints"]
+SVG = (b'<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" '
+       b'viewBox="0 0 10 10"><rect x="1" y="2" width="6" height="5"/></svg>')
 
 
 class ValidationTests(unittest.TestCase):
@@ -38,6 +45,52 @@ class ValidationTests(unittest.TestCase):
         self.assertTrue(parse_csv(b"name,quantity\nJames,1\n")[1])
         self.assertTrue(parse_csv((HEADER + "1,nameplate,James,oval,100\n"*6).encode())[1])
 
+    def test_product_fields_drive_csv_and_custom_order_validation(self):
+        spec = {
+            "renderer": "openscad",
+            "fields": {
+                "label": {"type": "text", "max_length": 12},
+                "size": {"type": "number", "min": 1, "max": 10, "default": 2.5},
+                "finish": {
+                    "type": "select", "options": ["matte", "gloss"], "default": "matte",
+                    "render": False,
+                },
+            },
+            "constraints": {"max_quantity": 4},
+        }
+        with patch.dict(CATALOGUE, {"test_product": spec}):
+            orders, errors = parse_csv(
+                b"order_id,product,quantity,label,size,finish\n"
+                b"X-1,test_product,2,Sample,4.5,gloss\n")
+            self.assertEqual(errors, [])
+            self.assertEqual(orders[0].parameters, {
+                "label": "Sample", "size": 4.5, "finish": "gloss"})
+
+            custom = make_order(1, "X-2", "test_product", {"label": "Manual"}, 1)
+            self.assertEqual(custom.parameters, {
+                "label": "Manual", "size": 2.5, "finish": "matte"})
+
+            defaults, errors = parse_csv(
+                b"order_id,product,quantity,label,size,finish\n"
+                b"X-4,test_product,1,Sample,,\n")
+            self.assertEqual(errors, [])
+            self.assertEqual(defaults[0].parameters["size"], 2.5)
+            self.assertEqual(defaults[0].parameters["finish"], "matte")
+
+            _, errors = parse_csv(
+                b"order_id,product,quantity,label,size,finish\n"
+                b"X-3,test_product,1,Sample,11,matte\n")
+            self.assertIn("size must be at most 10", errors[0])
+
+            _, errors = parse_csv(
+                b"order_id,product,quantity,name,base_type\n"
+                b"X-5,nameplate,1,Sam,\n")
+            self.assertIn("Base shape is required", errors[0])
+
+            headers = next(csv.reader(io.StringIO(csv_template().decode("utf-8-sig"))))
+            self.assertEqual(headers[:3], ["order_id", "product", "quantity"])
+            self.assertIn("label", headers)
+
     def test_fit(self):
         rect = fit_dimensions("rectangle", 70, 10, C)
         oval = fit_dimensions("oval", 70, 10, C)
@@ -46,6 +99,23 @@ class ValidationTests(unittest.TestCase):
         self.assertLess(fit_dimensions("rectangle", 130, 10, C)[1], 1)
         with self.assertRaises(OrderError):
             fit_dimensions("oval", 300, 10, C)
+
+    def test_validate_svg(self):
+        validate_svg(SVG)
+        with self.assertRaisesRegex(OrderError, "not an SVG"):
+            validate_svg(b"<html/>")
+        with self.assertRaisesRegex(OrderError, "Invalid SVG"):
+            validate_svg(b"<svg>")
+
+    def test_svg_preview_strips_active_content(self):
+        uploaded = (b'<svg xmlns="http://www.w3.org/2000/svg">'
+                    b'<script>alert(1)</script><rect width="5" height="5" '
+                    b'onload="alert(1)" fill="red"/></svg>')
+        preview = svg_preview_markup(uploaded)
+        self.assertIn("<svg", preview)
+        self.assertIn("<rect", preview)
+        self.assertNotIn("<script", preview)
+        self.assertNotIn("onload", preview)
 
 
 class IntegrationTests(unittest.TestCase):
@@ -67,6 +137,7 @@ class IntegrationTests(unittest.TestCase):
             files = [n for n in z.namelist() if n.endswith(".stl")]
             self.assertEqual(len(files), 7)
             self.assertEqual(len(set(files)), 7)
+            self.assertNotEqual(z.read(files[0]), z.read(files[1]))
             self.assertIsNone(z.testzip())
             manifest = list(csv.DictReader(io.StringIO(z.read("manifest.csv").decode("utf-8-sig"))))
             self.assertEqual(len(manifest), 7)
@@ -78,6 +149,45 @@ class IntegrationTests(unittest.TestCase):
         plans, errors = plan_orders(orders, self.exe)
         self.assertFalse(plans)
         self.assertIn("cannot fit", errors[0])
+
+    def test_render_svg_to_stl(self):
+        data, (lo, hi) = render_svg_stl(SVG, 3.0, 100.0, self.exe)
+        self.assertGreater(len(data), 84)
+        self.assertAlmostEqual(hi[2] - lo[2], 3.0, delta=0.01)
+        self.assertAlmostEqual(hi[0] - lo[0], 6.0, delta=0.01)
+        self.assertAlmostEqual(hi[1] - lo[1], 5.0, delta=0.01)
+
+    def test_generic_openscad_template_batch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            model = Path(folder) / "box.scad"
+            model.write_text("cube([width, 2, 1]);", encoding="utf-8")
+            spec = {
+                "label": "Test box",
+                "renderer": "openscad",
+                "model": str(model),
+                "fields": {
+                    "width": {"type": "number", "min": 1, "max": 20, "default": 5},
+                    "color": {
+                        "type": "select", "options": ["blue", "red"], "default": "blue",
+                        "render": False,
+                    },
+                },
+            }
+            with patch.dict(CATALOGUE, {"test_box": spec}):
+                orders, errors = parse_csv(
+                    b"order_id,product,quantity,width,color\n"
+                    b"BOX-1,test_box,1,7,red\n")
+                self.assertEqual(errors, [])
+                plans, errors = plan_orders(orders, self.exe)
+                self.assertEqual(errors, [])
+                self.assertAlmostEqual(plans[0].bounds[1][0] - plans[0].bounds[0][0], 7)
+                batch = generate_batch(plans, self.exe)
+                with zipfile.ZipFile(io.BytesIO(batch)) as archive:
+                    stl_files = [name for name in archive.namelist() if name.endswith(".stl")]
+                    self.assertEqual(len(stl_files), 1)
+                    manifest = list(csv.DictReader(
+                        io.StringIO(archive.read("manifest.csv").decode("utf-8-sig"))))
+                    self.assertEqual(json.loads(manifest[0]["parameters_json"])["color"], "red")
 
 
 if __name__ == "__main__":

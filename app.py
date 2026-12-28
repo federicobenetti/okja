@@ -1,28 +1,75 @@
 """Forma local production interface. Launch with `streamlit run app.py`."""
 import hashlib
+import json
 from datetime import datetime
 from pathlib import Path
 
 import streamlit as st
 
 from engine import (CATALOGUE, OrderError, RenderError, find_openscad,
-                    generate_batch, parse_csv, plan_orders)
+                    generate_batch, make_order, parse_csv, plan_orders,
+                    render_svg_stl, slug, svg_preview_markup, csv_template)
 
 ROOT = Path(__file__).resolve().parent
 st.set_page_config(page_title="Forma | Production Studio", page_icon="F", layout="wide")
 st.title("Forma | Production Studio")
-st.caption("Personalised nameplates · Local production · No external services")
+st.caption("Configurable product templates · Local production · No external services")
+workflow = st.radio(
+    "Workflow", ["CSV order batch", "Custom orders", "SVG to STL"], horizontal=True)
+
+
+def render_parameter_widgets(spec, key_prefix):
+    values = {}
+    for key, definition in spec.get("fields", {}).items():
+        label = definition.get("label", key)
+        widget_key = f"{key_prefix}-{spec.get('id', spec.get('label', 'product'))}-{key}"
+        field_type = definition.get("type", "text")
+        if field_type == "text":
+            options = {"label": label, "key": widget_key,
+                       "value": definition.get("default", "")}
+            if "max_length" in definition:
+                options["max_chars"] = definition["max_length"]
+            values[key] = st.text_input(**options)
+        elif field_type == "select":
+            choices = definition.get("options", [])
+            if not choices:
+                raise ValueError(f"{label} needs at least one configured option")
+            default = definition.get("default", choices[0])
+            index = choices.index(default) if default in choices else 0
+            values[key] = st.selectbox(label, choices, index=index, key=widget_key)
+        elif field_type in {"number", "integer"}:
+            is_integer = field_type == "integer"
+            number_type = int if is_integer else float
+            default = definition.get("default", definition.get("min", 0))
+            number_options = {
+                "label": label,
+                "min_value": number_type(definition["min"]) if "min" in definition else None,
+                "max_value": number_type(definition["max"]) if "max" in definition else None,
+                "value": number_type(default),
+                "step": number_type(definition.get("step", 1 if is_integer else 0.1)),
+                "key": widget_key,
+            }
+            values[key] = st.number_input(**number_options)
+        elif field_type == "boolean":
+            values[key] = st.checkbox(
+                label, value=bool(definition.get("default", False)), key=widget_key)
+        else:
+            raise ValueError(f"Unsupported field type {field_type!r} for {label}")
+    return values
 
 with st.sidebar:
     st.header("Product catalogue")
-    spec = CATALOGUE["nameplate"]
-    c = spec["constraints"]
-    st.write("**Nameplate** · Oval or rounded rectangle")
-    st.write(f"Width: {c['min_base_width']}–{c['max_base_width']} mm")
-    st.write(f"Depth: {c['base_depth']} mm")
-    st.write(f"Font: {c['min_font_size']}–{c['preferred_font_size']} mm")
-    st.write(f"Character limit: {c['max_characters']}")
-    st.caption("Font: " + spec["font"])
+    for product, spec in CATALOGUE.items():
+        st.write(f"**{spec.get('label', product)}**")
+        constraints = spec.get("constraints", {})
+        if {"min_base_width", "max_base_width"} <= constraints.keys():
+            st.caption(
+                f"Base width: {constraints['min_base_width']}–"
+                f"{constraints['max_base_width']} mm")
+        st.caption("Inputs: " + ", ".join(
+            field.get("label", key) for key, field in spec.get("fields", {}).items()))
+        if spec.get("font"):
+            st.caption("Font: " + spec["font"])
     st.divider()
     try:
         exe = find_openscad()
@@ -32,25 +79,119 @@ with st.sidebar:
         exe = None
         st.error(str(exc))
 
-st.subheader("1. Import orders")
-st.download_button("Download sample CSV", (ROOT / "examples/orders.csv").read_bytes(),
-                   "orders.csv", "text/csv")
-uploaded = st.file_uploader("Upload a UTF-8 order CSV", type="csv")
-if uploaded is None:
-    st.session_state.pop("batch_state", None)
-    st.info("Upload the sample CSV to try the complete workflow.")
+if workflow == "SVG to STL":
+    st.subheader("Convert an SVG to STL")
+    st.write("Upload a vector SVG, choose its extrusion height and scale, then download the STL.")
+    svg_upload = st.file_uploader("Upload an SVG file", type=["svg"], key="svg_upload")
+    height_col, scale_col = st.columns(2)
+    height_mm = height_col.number_input(
+        "Extrusion height (mm)", min_value=0.1, max_value=50.0, value=3.0, step=0.1)
+    scale_percent = scale_col.number_input(
+        "Scale (%)", min_value=1.0, max_value=1000.0, value=100.0, step=5.0)
+
+    if svg_upload is None:
+        st.info("Upload an SVG to create a printable model.")
+        st.stop()
+
+    svg_data = svg_upload.getvalue()
+    try:
+        preview = svg_preview_markup(svg_data)
+    except OrderError as exc:
+        st.error(str(exc))
+        st.stop()
+    st.image(preview, caption=svg_upload.name, width="stretch")
+
+    fingerprint = hashlib.sha256(
+        svg_data + f"{height_mm}:{scale_percent}".encode("ascii")).hexdigest()
+    svg_state = st.session_state.setdefault("svg_state", {})
+    if svg_state.get("fingerprint") != fingerprint:
+        svg_state.update(fingerprint=fingerprint, stl=None, bounds=None, filename=None)
+
+    if st.button("Generate STL", disabled=exe is None, type="primary"):
+        try:
+            with st.spinner("Rendering SVG with OpenSCAD..."):
+                svg_state["stl"], svg_state["bounds"] = render_svg_stl(
+                    svg_data, height_mm, scale_percent, exe)
+            svg_state["filename"] = f"{slug(Path(svg_upload.name).stem)}.stl"
+        except (OrderError, RenderError, OSError) as exc:
+            svg_state.update(stl=None, bounds=None, filename=None)
+            st.error(str(exc))
+
+    if svg_state.get("stl") is not None:
+        lo, hi = svg_state["bounds"]
+        st.success("SVG rendered successfully.")
+        st.write(
+            f"Model size: {hi[0] - lo[0]:.2f} × {hi[1] - lo[1]:.2f} × "
+            f"{hi[2] - lo[2]:.2f} mm")
+        st.download_button(
+            "Download STL", svg_state["stl"], svg_state["filename"],
+            "model/stl", type="primary")
+        st.caption(
+            "The SVG is centered and extruded as a single-color STL. "
+            "SVG colors are not preserved.")
     st.stop()
 
-raw = uploaded.getvalue()
-fingerprint = hashlib.sha256(raw).hexdigest()
-if st.session_state.get("batch_state", {}).get("fingerprint") != fingerprint:
-    orders, errors = parse_csv(raw)
-    st.session_state.batch_state = {"fingerprint": fingerprint, "orders": orders,
-                                    "errors": errors, "plans": None, "fit_errors": [], "zip": None}
-state = st.session_state.batch_state
-orders, errors = state["orders"], state["errors"]
+if workflow == "Custom orders":
+    st.subheader("1. Add custom order items")
+    products = list(CATALOGUE)
+    product = st.selectbox(
+        "Product template", products,
+        format_func=lambda key: CATALOGUE[key].get("label", key), key="custom-product")
+    spec = CATALOGUE[product]
+    state = st.session_state.setdefault("custom_state", {
+        "orders": [], "plans": None, "fit_errors": [], "zip": None})
+    with st.form("custom-order-form"):
+        order_id = st.text_input("Order ID", value=f"CUSTOM-{len(state['orders']) + 1:03d}")
+        quantity = st.number_input(
+            "Quantity", min_value=1,
+            max_value=spec.get("constraints", {}).get("max_quantity", 100),
+            value=1, step=1)
+        parameters = render_parameter_widgets(spec, "custom")
+        add_order = st.form_submit_button("Add order")
+    if add_order:
+        try:
+            order = make_order(
+                len(state["orders"]) + 1, order_id, product, parameters, quantity)
+        except OrderError as exc:
+            st.error(str(exc))
+        else:
+            state["orders"].append(order)
+            state.update(plans=None, fit_errors=[], zip=None)
+            st.success(f"Added {spec.get('label', product)} to the custom batch.")
+
+    if state["orders"]:
+        if st.button("Clear custom batch"):
+            state.update(orders=[], plans=None, fit_errors=[], zip=None)
+        orders, errors = state["orders"], []
+    else:
+        orders, errors = [], []
+        st.info("Choose a template, enter its parameters, and add an order.")
+else:
+    st.subheader("1. Import orders")
+    col_sample, col_template = st.columns(2)
+    col_sample.download_button(
+        "Download sample CSV", (ROOT / "examples/orders.csv").read_bytes(),
+        "orders.csv", "text/csv")
+    col_template.download_button(
+        "Download CSV template", csv_template(), "orders_template.csv", "text/csv")
+    uploaded = st.file_uploader("Upload a UTF-8 order CSV", type="csv")
+    if uploaded is None:
+        st.session_state.pop("batch_state", None)
+        st.info("Upload the sample CSV or a CSV using the generated template.")
+        st.stop()
+
+    raw = uploaded.getvalue()
+    fingerprint = hashlib.sha256(raw).hexdigest()
+    if st.session_state.get("batch_state", {}).get("fingerprint") != fingerprint:
+        orders, errors = parse_csv(raw)
+        st.session_state.batch_state = {
+            "fingerprint": fingerprint, "orders": orders, "errors": errors,
+            "plans": None, "fit_errors": [], "zip": None}
+    state = st.session_state.batch_state
+    orders, errors = state["orders"], state["errors"]
+
 cols = st.columns(3)
-cols[0].metric("Valid CSV rows", len(orders))
+cols[0].metric("Order items", len(orders))
 cols[1].metric("Print units", sum(o.quantity for o in orders))
 cols[2].metric("CSV errors", len(errors))
 if errors:
@@ -59,15 +200,19 @@ if errors:
     st.warning("Correct the CSV and upload it again. No partial batches are generated.")
     st.stop()
 
-st.dataframe([{"Order": o.order_id, "Product": o.product, "Name": o.name,
-               "Base": o.base_type, "Qty": o.quantity} for o in orders],
-             hide_index=True, use_container_width=True)
+st.dataframe([{
+    "Order": o.order_id,
+    "Product": CATALOGUE[o.product].get("label", o.product),
+    "Parameters": json.dumps(o.parameters, ensure_ascii=False),
+    "Qty": o.quantity,
+} for o in orders],
+             hide_index=True, width="stretch")
 
-st.subheader("2. Validate physical fit")
-st.write("Measure lettering in OpenSCAD and find the largest permitted font size that fits each base.")
+st.subheader("2. Validate designs")
+st.write("Check every order's parameters and verify that its template renders valid geometry.")
 if st.button("Validate designs", disabled=exe is None, type="primary"):
     state.update(plans=None, fit_errors=[], zip=None)
-    bar = st.progress(0.0, text="Measuring lettering")
+    bar = st.progress(0.0, text="Preparing designs")
     state["plans"], state["fit_errors"] = plan_orders(
         orders, exe, lambda i, n, msg: bar.progress((i-1)/n, text=msg))
     bar.progress(1.0, text="Validation complete")
@@ -75,17 +220,34 @@ if st.button("Validate designs", disabled=exe is None, type="primary"):
 if state["plans"] is None:
     st.stop()
 if state["plans"]:
-    st.dataframe([{"Order": p.order.order_id, "Name": p.order.name, "Base": p.order.base_type,
-                   "Qty": p.order.quantity, "Width (mm)": p.width, "Depth (mm)": p.depth,
-                   "Font (mm)": round(p.font_size, 2), "Text width (mm)": round(p.text_width, 2),
-                   "Status": p.status} for p in state["plans"]], hide_index=True, use_container_width=True)
+    plan_rows = []
+    for plan in state["plans"]:
+        row = {
+            "Order": plan.order.order_id,
+            "Product": CATALOGUE[plan.order.product].get("label", plan.order.product),
+            "Qty": plan.order.quantity,
+            "Status": plan.status,
+        }
+        if plan.bounds:
+            lo, hi = plan.bounds
+            row["Model size (mm)"] = " × ".join(
+                f"{end - start:.2f}" for start, end in zip(lo, hi))
+        if plan.width is not None:
+            row.update({
+                "Base width (mm)": plan.width,
+                "Base depth (mm)": plan.depth,
+                "Font (mm)": round(plan.font_size, 2),
+                "Text width (mm)": round(plan.text_width, 2),
+            })
+        plan_rows.append(row)
+    st.dataframe(plan_rows, hide_index=True, width="stretch")
 if state["fit_errors"]:
     for error in state["fit_errors"]:
         st.error(error)
-    st.warning("Resolve every design error before exporting. Shorten names only with customer approval.")
+    st.warning("Resolve every design or rendering error before exporting.")
     st.stop()
 
-st.success("All orders fit within the configured design constraints.")
+st.success("All orders passed validation.")
 st.subheader("3. Generate production batch")
 st.caption("Exports one STL per ordered unit, plus a manifest. Colour assignment, plate arrangement and slicing remain in Bambu Studio.")
 if st.button("Generate STL batch", disabled=exe is None, type="primary"):
