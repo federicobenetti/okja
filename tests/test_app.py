@@ -19,7 +19,11 @@ class CustomOrderUiTests(unittest.TestCase):
         orders = app.session_state["custom_state"]["orders"]
         self.assertEqual(len(orders), 1)
         self.assertEqual(orders[0].product, "nameplate")
-        self.assertEqual(orders[0].parameters, {"name": "Sam", "base_type": "oval"})
+        self.assertEqual(orders[0].parameters, {
+            "name": "Sam",
+            "base_type": "oval",
+            "font": "Liberation Sans:style=Bold",
+        })
 
 
 if __name__ == "__main__":

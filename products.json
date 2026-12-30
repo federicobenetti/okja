@@ -1,37 +1,33 @@
 {
   "nameplate": {
     "label": "Nameplate",
+    "description": "A fitted oval or rectangular raised-letter nameplate.",
     "renderer": "nameplate",
     "model": "models/nameplate.scad",
     "font": "Liberation Sans:style=Bold",
     "fields": {
-      "name": {
-        "label": "Name",
-        "type": "text",
-        "validation": "name",
-        "max_length": 25
-      },
-      "base_type": {
-        "label": "Base shape",
-        "type": "select",
-        "options": ["oval", "rectangle"],
-        "default": "oval",
-        "required": true
-      }
+      "name": {"label": "Name", "type": "text", "validation": "name", "max_length": 25},
+      "base_type": {"label": "Base shape", "type": "select", "options": ["oval", "rectangle"], "default": "oval", "required": true},
+      "font": {"label": "Font", "type": "select", "options": ["Liberation Sans:style=Bold", "Liberation Serif:style=Bold", "DejaVu Sans:style=Bold", "DejaVu Serif:style=Bold", "DejaVu Sans Mono:style=Bold"], "default": "Liberation Sans:style=Bold"}
     },
-    "constraints": {
-      "min_base_width": 40,
-      "max_base_width": 120,
-      "base_depth": 24,
-      "preferred_font_size": 12,
-      "min_font_size": 9,
-      "margin": 3,
-      "corner_radius": 2,
-      "max_quantity": 100
+    "constraints": {"min_base_width": 40, "max_base_width": 120, "base_depth": 24, "preferred_font_size": 12, "min_font_size": 9, "margin": 3, "corner_radius": 2, "max_quantity": 100, "max_dimensions_mm": [120, 24, 4]},
+    "defaults": {"base_height": 2, "text_height": 2},
+    "quality_checks": ["valid_nonempty_geometry", "nameplate_text_fit", "printer_build_dimensions"]
+  },
+  "keyring": {
+    "label": "Keyring",
+    "description": "A simple parametric capsule or rounded keyring blank.",
+    "renderer": "openscad",
+    "model": "models/products/keyring.scad",
+    "fields": {
+      "width": {"label": "Width", "type": "number", "parameter": "width", "min": 30, "max": 80, "default": 45, "step": 1},
+      "depth": {"label": "Depth", "type": "number", "parameter": "depth", "min": 12, "max": 30, "default": 18, "step": 1},
+      "thickness": {"label": "Thickness", "type": "number", "parameter": "thickness", "min": 2, "max": 6, "default": 3, "step": 0.5},
+      "hole_diameter": {"label": "Hole diameter", "type": "number", "parameter": "hole_diameter", "min": 4, "max": 12, "default": 6, "step": 0.5},
+      "shape": {"label": "Shape", "type": "select", "parameter": "shape", "options": ["rounded", "round"], "default": "rounded"}
     },
-    "defaults": {
-      "base_height": 2,
-      "text_height": 2
-    }
+    "constraints": {"max_quantity": 100, "max_dimensions_mm": [80, 30, 6]},
+    "defaults": {"mode": "model"},
+    "quality_checks": ["valid_nonempty_geometry", "printer_build_dimensions"]
   }
 }

@@ -1,4 +1,5 @@
-use <bases.scad>
+use <components/bases.scad>
+use <components/lettering.scad>
 
 // Defaults make this file previewable in OpenSCAD. The Python engine
 // computes the fitted width, scale and centering from actual text geometry.
@@ -15,11 +16,6 @@ text_height = 2;
 corner_radius = 2;
 mode = "model"; // "measure" exports just the unscaled lettering.
 
-module lettering_2d() {
-    text(name, size=font_size, font=font,
-         halign="center", valign="center", $fn=48);
-}
-
 module base() {
     if (base_type == "oval")
         oval_base(base_width, base_depth, base_height);
@@ -29,7 +25,7 @@ module base() {
 }
 
 if (mode == "measure") {
-    linear_extrude(1) lettering_2d();
+    linear_extrude(1) lettering_2d(name, font, font_size);
 } else {
     assert(mode == "model");
     union() {
@@ -41,6 +37,6 @@ if (mode == "measure") {
                 linear_extrude(text_height+0.05)
                     scale([text_scale,text_scale])
                         translate([-text_center[0],-text_center[1]])
-                            lettering_2d();
+                            lettering_2d(name, font, font_size);
     }
 }

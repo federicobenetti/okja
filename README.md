@@ -62,7 +62,9 @@ OpenSCAD supports common filled SVG vector geometry; unsupported SVG features, o
 
 The **Custom orders** workflow lets you select a product template, fill in its configured fields, add one or more items to a batch, validate them, and download the same production ZIP used by CSV orders. CSV and custom orders use the same validation, planning, rendering and manifest pipeline.
 
-`products.json` defines each product's label, renderer, OpenSCAD model, fields and defaults. The CSV template download includes the shared `order_id`, `product` and `quantity` columns plus the configured fields for all products. Each row needs the fields required by its selected product; other product columns can be left blank.
+`config/products.json` is the primary product registry. It defines each product's label, description, renderer, OpenSCAD model, fields, defaults, constraints and quality checks. The root `products.json` remains as a compatibility fallback for existing installations. The CSV template download includes the shared `order_id`, `product` and `quantity` columns plus the configured fields for all products. Each row needs the fields required by its selected product; other product columns can be left blank.
+
+The current catalogue demonstrates both renderer types: `nameplate` uses the specialized text-fitting renderer, while `keyring` uses the generic OpenSCAD renderer. Both appear automatically in Custom Orders and use the same validation, planning, rendering and ZIP workflow.
 
 For a new product that can be rendered directly by OpenSCAD, add a model file and a catalogue entry like:
 
@@ -120,6 +122,7 @@ order_id,product,name,base_type,quantity
 - `product`: `nameplate` (the current product catalogue).
 - `name`: 1–25 characters after trimming and NFC normalisation; Latin letters (ASCII, Latin-1 and Latin Extended-A), single spaces, hyphens and straight/curly apostrophes between letters. Other writing systems, emojis, digits and arbitrary punctuation are not supported in this first version.
 - `base_type`: `oval` or `rectangle` (rounded corners).
+- `font`: optional OpenSCAD font specifier. Defaults to `Liberation Sans:style=Bold`; supported choices are Liberation Sans Bold, Liberation Serif Bold, DejaVu Sans Bold, DejaVu Serif Bold, and DejaVu Sans Mono Bold.
 - `quantity`: whole number, 1–100 per row, 500 total units per batch. Extra columns are ignored. CSV limit: 1 MB.
 
 `examples/orders.csv` contains six valid rows (seven print units). `examples/invalid_orders.csv` contains two strings that meet the character limit but fail physical-fit validation with the tested font.
@@ -151,11 +154,17 @@ The minimum font size is **not** a minimum stroke-width guarantee. Glyph-by-glyp
 okja/
   app.py                  Local Streamlit interface
   engine.py               CSV validation, measurement, fitting and STL export
-  products.json           Product catalogue and constraints
+  config/
+    products.json         Primary product catalogue and constraints
+  products.json           Compatibility catalogue fallback
   models/
-    bases.scad            Interchangeable base modules
-    nameplate.scad        Shared parametric nameplate
+    nameplate.scad        Reference parametric nameplate
     svg_extrusion.scad    SVG-to-STL extrusion template
+    components/
+      bases.scad          Reusable base geometry
+      lettering.scad      Reusable text geometry
+    products/
+      keyring.scad        Demonstration generic OpenSCAD product
   examples/
     orders.csv            Valid sample batch
     invalid_orders.csv    Physical-fit rejection examples
@@ -171,7 +180,16 @@ okja/
 
 `engine.py` uses only Python's standard library. OpenSCAD is called as a subprocess without a shell. No experimental `textmetrics()` feature is required. Measurement and final generation use the same SCAD text geometry. Identical designs are rendered once per batch, then copied for quantities. The ZIP includes `manifest.csv` with file names, dimensions, quantities as individual unit rows and validation status.
 
-Future product shapes belong in `models/bases.scad` or a separate model file, with matching constraints and a fit rule in Python. Adding arbitrary products still requires implementing their validation and fitting rules; the catalogue does not make the engine fully generic yet.
+To add a product:
+
+1. Create a parametric `.scad` file in `models/products/` or `models/`.
+2. Register it in `config/products.json` with a unique key, label, description, renderer, model path, fields and constraints.
+3. Use `parameter` on a field when its catalogue key differs from the OpenSCAD variable name.
+4. Choose `openscad` for straightforward generic rendering, or `nameplate` for the existing text-measurement and fitting workflow.
+5. Declare quality checks such as `valid_nonempty_geometry` and `printer_build_dimensions`; product-specific rules can be implemented in `engine.py` when geometry depends on relationships between fields.
+6. Add a sample CSV or unit/integration test so the complete validate-and-export workflow is covered.
+
+Existing models can share components under `models/components/`. The nameplate uses reusable base and lettering modules. Keep the `mode="measure"`/`mode="model"` convention for personalized lettering models.
 
 ## Developer commands (optional)
 
@@ -197,7 +215,7 @@ Run tests:
 python -m unittest discover -s tests -v
 ```
 
-Unit tests require no extra libraries. Rendering integration tests are skipped if OpenSCAD is not installed. The repository was tested with OpenSCAD 2021.01 on Linux; the sample batch was rendered and its seven STL meshes checked for closed edges and single connected components. The Streamlit UI, native Windows/macOS launchers, Bambu Studio import and physical printing are not covered by the engine tests.
+Unit tests require no extra libraries. Rendering integration tests are skipped if OpenSCAD is not installed. The repository was tested with OpenSCAD 2021.01 on Linux. The suite covers nameplate fitting, font selection, SVG conversion, generic OpenSCAD products and keyring validation. Geometrical checks are not a guarantee of physical printability; all exported models should still be reviewed in a slicer before printing.
 
 ## Data and repository hygiene
 

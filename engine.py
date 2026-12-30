@@ -23,7 +23,10 @@ from pathlib import Path
 from typing import Callable
 
 ROOT = Path(__file__).resolve().parent
-CATALOGUE = json.loads((ROOT / "products.json").read_text(encoding="utf-8"))
+CATALOGUE_PATH = ROOT / "config" / "products.json"
+if not CATALOGUE_PATH.is_file():
+    CATALOGUE_PATH = ROOT / "products.json"
+CATALOGUE = json.loads(CATALOGUE_PATH.read_text(encoding="utf-8"))
 REQUIRED = ("order_id", "product", "quantity")
 MAX_CSV_BYTES = 1_000_000
 MAX_SVG_BYTES = 5_000_000
@@ -171,6 +174,14 @@ def make_order(row: int, order_id: str, product: str,
         else:
             raise OrderError(f"Unsupported field type {field_type!r} for {label}")
         parameters[key] = value
+
+    if product == "keyring":
+        hole_diameter = parameters.get("hole_diameter")
+        depth = parameters.get("depth")
+        if (isinstance(hole_diameter, (int, float))
+                and isinstance(depth, (int, float))
+                and hole_diameter >= depth):
+            raise OrderError("Hole diameter must be smaller than keyring depth")
 
     return Order(row, order_id, product, parameters, int(quantity_text))
 
@@ -340,6 +351,20 @@ def render_svg_stl(data: bytes, height_mm: float, scale_percent: float,
         return output.read_bytes(), stl_bounds(output)
 
 
+def validate_build_dimensions(dimensions: tuple[float, float, float], spec: dict,
+                              label: str) -> None:
+    quality_checks = spec.get("quality_checks", [])
+    if "printer_build_dimensions" not in quality_checks:
+        return
+    max_dimensions = spec.get("constraints", {}).get("max_dimensions_mm")
+    if not max_dimensions:
+        return
+    if any(size > limit + 1e-6 for size, limit in zip(dimensions, max_dimensions)):
+        raise OrderError(
+            f"{label} exceeds the configured build dimensions: "
+            + " × ".join(f"{limit:g} mm" for limit in max_dimensions))
+
+
 def fit_dimensions(base: str, text_width: float, text_depth: float, c: dict) -> tuple[float, float]:
     """Return (base width, text scale), maximizing text size before base size.
 
@@ -402,20 +427,33 @@ def plan_orders(orders: list[Order], executable: str, progress: Progress | None 
                         path = Path(folder) / f"model_{i}.stl"
                         render(executable, ROOT/spec["model"], scad_parameters, path)
                         cache[cache_key] = stl_bounds(path)
+                    bounds = cache[cache_key]
+                    lo, hi = bounds
+                    dimensions = tuple(hi[axis]-lo[axis] for axis in range(3))
+                    validate_build_dimensions(dimensions, spec, spec.get("label", order.product))
+                    if order.product == "keyring":
+                        if scad_parameters["hole_diameter"] >= scad_parameters["depth"]:
+                            raise OrderError("Hole diameter must be smaller than keyring depth")
                     plans.append(Plan(
                         order, status="Ready", scad_parameters=scad_parameters,
-                        bounds=cache[cache_key]))
+                        bounds=bounds))
                 elif renderer == "nameplate":
                     c = spec["constraints"]
-                    key = (order.product, order.name)
+                    font = order.parameters.get("font", spec["font"])
+                    key = (order.product, order.name, font)
                     if key not in cache:
                         path = Path(folder) / f"text_{i}.stl"
                         render(executable, ROOT/spec["model"], {"mode": "measure", "name": order.name,
-                               "font": spec["font"], "font_size": c["preferred_font_size"]}, path)
+                               "font": font, "font_size": c["preferred_font_size"]}, path)
                         cache[key] = stl_bounds(path)
                     lo, hi = cache[key]
                     tw, td = hi[0]-lo[0], hi[1]-lo[1]
                     width, scale = fit_dimensions(order.base_type, tw, td, c)
+                    validate_build_dimensions(
+                        (width, c["base_depth"],
+                         spec.get("defaults", {}).get("base_height", 0) +
+                         spec.get("defaults", {}).get("text_height", 0)),
+                        spec, spec.get("label", order.product))
                     plans.append(Plan(
                         order, width, c["base_depth"], c["preferred_font_size"]*scale,
                         tw*scale, td*scale, (lo[0]+hi[0])/2, (lo[1]+hi[1])/2, scale,
@@ -452,7 +490,8 @@ def generate_batch(plans: list[Plan], executable: str, progress: Progress | None
             if progress:
                 progress(i, len(plans), f"Rendering {label}")
             if renderer == "nameplate":
-                key = (o.product, o.name, o.base_type)
+                font = o.parameters.get("font", spec["font"])
+                key = (o.product, o.name, o.base_type, font)
             else:
                 key = (o.product, json.dumps(
                     plan.scad_parameters, sort_keys=True, ensure_ascii=False))
@@ -461,7 +500,7 @@ def generate_batch(plans: list[Plan], executable: str, progress: Progress | None
                 if renderer == "nameplate":
                     c = spec["constraints"]
                     params = {**d, "mode": "model", "name": o.name, "base_type": o.base_type,
-                              "font": spec["font"], "font_size": c["preferred_font_size"],
+                              "font": o.parameters.get("font", spec["font"]), "font_size": c["preferred_font_size"],
                               "text_scale": plan.scale, "text_center": [plan.center_x, plan.center_y],
                               "base_width": plan.width, "base_depth": plan.depth,
                               "corner_radius": c["corner_radius"]}

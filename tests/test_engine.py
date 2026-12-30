@@ -91,6 +91,20 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(headers[:3], ["order_id", "product", "quantity"])
             self.assertIn("label", headers)
 
+    def test_nameplate_font_defaults_and_selection(self):
+        order = make_order(1, "FONT-1", "nameplate", {"name": "Sam", "base_type": "oval"}, 1)
+        self.assertEqual(order.parameters["font"], "Liberation Sans:style=Bold")
+
+        order = make_order(1, "FONT-2", "nameplate", {
+            "name": "Sam", "base_type": "oval", "font": "DejaVu Serif:style=Bold"
+        }, 1)
+        self.assertEqual(order.parameters["font"], "DejaVu Serif:style=Bold")
+
+        _, errors = parse_csv(
+            b"order_id,product,name,base_type,quantity,font\n"
+            b"1,nameplate,Sam,oval,1,Missing Font\n")
+        self.assertIn("Choose a valid font", errors[0])
+
     def test_fit(self):
         rect = fit_dimensions("rectangle", 70, 10, C)
         oval = fit_dimensions("oval", 70, 10, C)
@@ -149,6 +163,47 @@ class IntegrationTests(unittest.TestCase):
         plans, errors = plan_orders(orders, self.exe)
         self.assertFalse(plans)
         self.assertIn("cannot fit", errors[0])
+
+    def test_nameplate_renders_selected_font(self):
+        data = (
+            b"order_id,product,name,base_type,quantity,font\n"
+            b"FONT-1,nameplate,Sam,oval,1,DejaVu Serif:style=Bold\n"
+        )
+        orders, errors = parse_csv(data)
+        self.assertEqual(errors, [])
+        plans, errors = plan_orders(orders, self.exe)
+        self.assertEqual(errors, [])
+        batch = generate_batch(plans, self.exe)
+        with zipfile.ZipFile(io.BytesIO(batch)) as archive:
+            manifest = list(csv.DictReader(
+                io.StringIO(archive.read("manifest.csv").decode("utf-8-sig"))))
+            parameters = json.loads(manifest[0]["parameters_json"])
+            self.assertEqual(parameters["font"], "DejaVu Serif:style=Bold")
+
+    def test_keyring_product_batch(self):
+        data = (
+            b"order_id,product,quantity,width,depth,thickness,hole_diameter,shape\n"
+            b"KEY-1,keyring,2,50,18,3,6,rounded\n"
+        )
+        orders, errors = parse_csv(data)
+        self.assertEqual(errors, [])
+        plans, errors = plan_orders(orders, self.exe)
+        self.assertEqual(errors, [])
+        batch = generate_batch(plans, self.exe)
+        with zipfile.ZipFile(io.BytesIO(batch)) as archive:
+            stl_files = [name for name in archive.namelist() if name.endswith(".stl")]
+            self.assertEqual(len(stl_files), 2)
+            manifest = list(csv.DictReader(
+                io.StringIO(archive.read("manifest.csv").decode("utf-8-sig"))))
+            self.assertEqual(manifest[0]["parameters_json"],
+                             '{"depth": 18.0, "hole_diameter": 6.0, "shape": "rounded", "thickness": 3.0, "width": 50.0}')
+
+    def test_keyring_hole_must_fit_inside_depth(self):
+        with self.assertRaisesRegex(OrderError, "Hole diameter"):
+            make_order(1, "KEY-2", "keyring", {
+                "width": 45, "depth": 12, "thickness": 3,
+                "hole_diameter": 12, "shape": "rounded"
+            }, 1)
 
     def test_render_svg_to_stl(self):
         data, (lo, hi) = render_svg_stl(SVG, 3.0, 100.0, self.exe)

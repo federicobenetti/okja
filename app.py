@@ -61,6 +61,8 @@ with st.sidebar:
     st.header("Product catalogue")
     for product, spec in CATALOGUE.items():
         st.write(f"**{spec.get('label', product)}**")
+        if spec.get("description"):
+            st.caption(spec["description"])
         constraints = spec.get("constraints", {})
         if {"min_base_width", "max_base_width"} <= constraints.keys():
             st.caption(
