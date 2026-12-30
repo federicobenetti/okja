@@ -9,11 +9,12 @@ import streamlit as st
 from engine import (CATALOGUE, OrderError, RenderError, find_openscad,
                     generate_batch, make_order, parse_csv, plan_orders,
                     render_svg_stl, slug, svg_preview_markup, csv_template)
+from ui_theme import apply_theme, page_header, preview_panel
 
 ROOT = Path(__file__).resolve().parent
 st.set_page_config(page_title="Forma | Production Studio", page_icon="F", layout="wide")
-st.title("Forma | Production Studio")
-st.caption("Configurable product templates · Local production · No external services")
+apply_theme()
+page_header("Production studio", "Forma", "Made-to-order designs, prepared with care")
 workflow = st.radio(
     "Workflow", ["CSV order batch", "Custom orders", "SVG to STL"], horizontal=True)
 
@@ -75,21 +76,31 @@ with st.sidebar:
     st.divider()
     try:
         exe = find_openscad()
-        st.success("OpenSCAD found")
+        st.markdown("""
+        <div class="forma-status">
+          <strong>OpenSCAD found</strong>
+        </div>
+        """, unsafe_allow_html=True)
         st.caption(exe)
     except RenderError as exc:
         exe = None
-        st.error(str(exc))
+        st.markdown(f"""
+        <div class="forma-status forma-status-error">
+          <strong>OpenSCAD unavailable</strong><br>{str(exc)}
+        </div>
+        """, unsafe_allow_html=True)
 
 if workflow == "SVG to STL":
     st.subheader("Convert an SVG to STL")
-    st.write("Upload a vector SVG, choose its extrusion height and scale, then download the STL.")
-    svg_upload = st.file_uploader("Upload an SVG file", type=["svg"], key="svg_upload")
-    height_col, scale_col = st.columns(2)
-    height_mm = height_col.number_input(
-        "Extrusion height (mm)", min_value=0.1, max_value=50.0, value=3.0, step=0.1)
-    scale_percent = scale_col.number_input(
-        "Scale (%)", min_value=1.0, max_value=1000.0, value=100.0, step=5.0)
+    left, right = st.columns([1.05, 0.95], gap="large")
+    with left:
+        with st.container(border=True):
+            svg_upload = st.file_uploader("Upload an SVG file", type=["svg"], key="svg_upload")
+            height_col, scale_col = st.columns(2)
+            height_mm = height_col.number_input(
+                "Extrusion height (mm)", min_value=0.1, max_value=50.0, value=3.0, step=0.1)
+            scale_percent = scale_col.number_input(
+                "Scale (%)", min_value=1.0, max_value=1000.0, value=100.0, step=5.0)
 
     if svg_upload is None:
         st.info("Upload an SVG to create a printable model.")
@@ -101,7 +112,8 @@ if workflow == "SVG to STL":
     except OrderError as exc:
         st.error(str(exc))
         st.stop()
-    st.image(preview, caption=svg_upload.name, width="stretch")
+    with right:
+        st.image(preview, caption=svg_upload.name, width="stretch")
 
     fingerprint = hashlib.sha256(
         svg_data + f"{height_mm}:{scale_percent}".encode("ascii")).hexdigest()
@@ -134,22 +146,31 @@ if workflow == "SVG to STL":
     st.stop()
 
 if workflow == "Custom orders":
-    st.subheader("1. Add custom order items")
+    st.subheader("1. Select & personalise")
     products = list(CATALOGUE)
     product = st.selectbox(
-        "Product template", products,
+        "Product",
+        products,
         format_func=lambda key: CATALOGUE[key].get("label", key), key="custom-product")
     spec = CATALOGUE[product]
     state = st.session_state.setdefault("custom_state", {
         "orders": [], "plans": None, "fit_errors": [], "zip": None})
-    with st.form("custom-order-form"):
-        order_id = st.text_input("Order ID", value=f"CUSTOM-{len(state['orders']) + 1:03d}")
-        quantity = st.number_input(
-            "Quantity", min_value=1,
-            max_value=spec.get("constraints", {}).get("max_quantity", 100),
-            value=1, step=1)
-        parameters = render_parameter_widgets(spec, "custom")
-        add_order = st.form_submit_button("Add order")
+
+    left, right = st.columns([1.05, 0.95], gap="large")
+    with left:
+        with st.container(border=True):
+            order_id = st.text_input(
+                "Order ID",
+                value=f"CUSTOM-{len(state['orders']) + 1:03d}",
+                key="custom-order-id")
+            quantity = st.number_input(
+                "Quantity", min_value=1,
+                max_value=spec.get("constraints", {}).get("max_quantity", 100),
+                value=1, step=1, key="custom-quantity")
+            parameters = render_parameter_widgets(spec, "custom")
+            add_order = st.button("Add order", type="primary", key="custom-add")
+    with right:
+        preview_panel(spec, parameters)
     if add_order:
         try:
             order = make_order(
@@ -167,19 +188,37 @@ if workflow == "Custom orders":
         orders, errors = state["orders"], []
     else:
         orders, errors = [], []
-        st.info("Choose a template, enter its parameters, and add an order.")
+        st.markdown("""
+        <div class="forma-preview" style="min-height: 120px;">
+          <div class="forma-preview-detail"><strong>Ready to personalise</strong><br>Choose a template, enter its parameters, and add an order.</div>
+        </div>
+        """, unsafe_allow_html=True)
 else:
     st.subheader("1. Import orders")
-    col_sample, col_template = st.columns(2)
-    col_sample.download_button(
-        "Download sample CSV", (ROOT / "examples/orders.csv").read_bytes(),
-        "orders.csv", "text/csv")
-    col_template.download_button(
-        "Download CSV template", csv_template(), "orders_template.csv", "text/csv")
-    uploaded = st.file_uploader("Upload a UTF-8 order CSV", type="csv")
+    left, right = st.columns([1.05, 0.95], gap="large")
+    with left:
+        with st.container(border=True):
+            col_sample, col_template = st.columns(2)
+            col_sample.download_button(
+                "Download sample CSV", (ROOT / "examples/orders.csv").read_bytes(),
+                "orders.csv", "text/csv")
+            col_template.download_button(
+                "Download CSV template", csv_template(), "orders_template.csv", "text/csv")
+            uploaded = st.file_uploader("Upload a UTF-8 order CSV", type="csv")
+    with right:
+        st.markdown("""
+        <div class="forma-preview">
+          <div class="forma-preview-title">Bulk production</div>
+          <div class="forma-preview-detail">Upload a UTF-8 CSV to add multiple products to one production batch.<br><br>The complete batch is validated before any STL files are generated.</div>
+        </div>
+        """, unsafe_allow_html=True)
     if uploaded is None:
         st.session_state.pop("batch_state", None)
-        st.info("Upload the sample CSV or a CSV using the generated template.")
+        st.markdown("""
+        <div class="forma-preview" style="min-height: 120px;">
+          <div class="forma-preview-detail"><strong>Upload an order file</strong><br>Choose the sample CSV or a CSV using the generated template.</div>
+        </div>
+        """, unsafe_allow_html=True)
         st.stop()
 
     raw = uploaded.getvalue()

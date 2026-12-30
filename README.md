@@ -223,6 +223,10 @@ python -m unittest discover -s tests -v
 
 Unit tests require no extra libraries. Rendering integration tests are skipped if OpenSCAD is not installed. The repository was tested with OpenSCAD 2021.01 on Linux. The suite covers nameplate fitting, font selection, SVG conversion, generic OpenSCAD products and keyring validation. Geometrical checks are not a guarantee of physical printability; all exported models should still be reviewed in a slicer before printing.
 
+## Interface styling
+
+The Streamlit interface uses `ui_theme.py` for centralized colour, typography and spacing tokens. The warm ivory/cream, sage, terracotta and charcoal palette is applied through a small supported-CSS layer, while product controls and workflow logic remain native Streamlit components. Custom product fields are still rendered dynamically by `render_parameter_widgets`; adding a model does not require a separate frontend layout.
+
 ## Data and repository hygiene
 
 Keep this repository private if desired. Do not commit actual customer CSVs or manifests: use a separate local `orders/` folder (ignored by Git) or store them outside the repository. Generated STL/ZIP files, Python caches, and the virtual environment are ignored. A production ZIP contains personal names and order identifiers; handle it accordingly. This app has no database or external order API. It does not send orders to a cloud service.
