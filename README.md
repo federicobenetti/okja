@@ -15,6 +15,12 @@ Extract this repository into a normal writable folder. Keep all its files togeth
 
 The Debian-based development container installs OpenSCAD and Liberation Sans automatically when the container is created. If you have already opened the container, rebuild it to apply the updated setup.
 
+## Streamlit Community Cloud
+
+The repository includes `packages.txt`, which asks Streamlit Community Cloud to install `openscad` and `fonts-liberation` at the system level. Commit this file and reboot or redeploy the app after changing it. The OpenSCAD executable should then be available as `/usr/bin/openscad`, so `OPENSCAD_PATH` is normally unnecessary.
+
+If Community Cloud rebuilds successfully but the app still reports OpenSCAD as missing, inspect the deployment logs for `apt-get`/package installation errors and verify that OpenSCAD is not blocked by the host image. Community Cloud cannot use an executable installed only on your local computer.
+
 ### Launch without an IDE
 
 - **Windows:** double-click `run.bat`.
