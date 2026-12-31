@@ -105,6 +105,12 @@ class ValidationTests(unittest.TestCase):
             b"1,nameplate,Sam,oval,1,Missing Font\n")
         self.assertIn("Choose a valid font", errors[0])
 
+    def test_garden_marker_catalogue_defaults(self):
+        order = make_order(1, "GARDEN-1", "garden_marker", {}, 1)
+        self.assertEqual(order.parameters["plant"], "Thyme")
+        self.assertEqual(CATALOGUE["garden_marker"]["renderer"], "openscad")
+        self.assertTrue((ROOT / CATALOGUE["garden_marker"]["model"]).is_file())
+
     def test_fit(self):
         rect = fit_dimensions("rectangle", 70, 10, C)
         oval = fit_dimensions("oval", 70, 10, C)
@@ -197,6 +203,26 @@ class IntegrationTests(unittest.TestCase):
                 io.StringIO(archive.read("manifest.csv").decode("utf-8-sig"))))
             self.assertEqual(manifest[0]["parameters_json"],
                              '{"depth": 18.0, "hole_diameter": 6.0, "shape": "rounded", "thickness": 3.0, "width": 50.0}')
+
+    def test_garden_marker_product_batch(self):
+        data = (
+            b"order_id,product,quantity,plant,width,height,stake_length,thickness,"
+            b"relief,font_size,font\n"
+            b"GARDEN-1,garden_marker,1,Basil,90,34,95,3.2,0.8,13,"
+            b"Liberation Serif:style=Bold\n"
+        )
+        orders, errors = parse_csv(data)
+        self.assertEqual(errors, [])
+        plans, errors = plan_orders(orders, self.exe)
+        self.assertEqual(errors, [])
+        batch = generate_batch(plans, self.exe)
+        with zipfile.ZipFile(io.BytesIO(batch)) as archive:
+            stl_files = [name for name in archive.namelist() if name.endswith(".stl")]
+            self.assertEqual(len(stl_files), 1)
+            manifest = list(csv.DictReader(
+                io.StringIO(archive.read("manifest.csv").decode("utf-8-sig"))))
+            self.assertEqual(manifest[0]["product"], "garden_marker")
+            self.assertEqual(json.loads(manifest[0]["parameters_json"])["plant"], "Basil")
 
     def test_keyring_hole_must_fit_inside_depth(self):
         with self.assertRaisesRegex(OrderError, "Hole diameter"):

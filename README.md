@@ -70,7 +70,7 @@ The **Custom orders** workflow lets you select a product template, fill in its c
 
 `config/products.json` is the primary product registry. It defines each product's label, description, renderer, OpenSCAD model, fields, defaults, constraints and quality checks. The root `products.json` remains as a compatibility fallback for existing installations. The CSV template download includes the shared `order_id`, `product` and `quantity` columns plus the configured fields for all products. Each row needs the fields required by its selected product; other product columns can be left blank.
 
-The current catalogue demonstrates both renderer types: `nameplate` uses the specialized text-fitting renderer, while `keyring` uses the generic OpenSCAD renderer. Both appear automatically in Custom Orders and use the same validation, planning, rendering and ZIP workflow.
+The current catalogue demonstrates both renderer types: `nameplate` uses the specialized text-fitting renderer, while `keyring` and `garden_marker` use the generic OpenSCAD renderer. All appear automatically in Custom Orders and use the same validation, planning, rendering and ZIP workflow.
 
 For a new product that can be rendered directly by OpenSCAD, add a model file and a catalogue entry like:
 
@@ -125,7 +125,7 @@ order_id,product,name,base_type,quantity
 ```
 
 - `order_id`: letters, digits, underscores or hyphens; starts with a letter/digit. The same order ID can appear on multiple rows.
-- `product`: `nameplate` (the current product catalogue).
+- `product`: `nameplate`, `keyring` or `garden_marker`.
 - `name`: 1–25 characters after trimming and NFC normalisation; Latin letters (ASCII, Latin-1 and Latin Extended-A), single spaces, hyphens and straight/curly apostrophes between letters. Other writing systems, emojis, digits and arbitrary punctuation are not supported in this first version.
 - `base_type`: `oval` or `rectangle` (rounded corners).
 - `font`: optional OpenSCAD font specifier. Defaults to `Liberation Sans:style=Bold`; supported choices are Liberation Sans Bold, Liberation Serif Bold, DejaVu Sans Bold, DejaVu Serif Bold, and DejaVu Sans Mono Bold.
@@ -137,7 +137,7 @@ This is Forma's internal format, not an Etsy export format. A future importer ca
 
 ## Design rules
 
-Edit `products.json` and restart the app to apply changes. Defaults are deliberately preliminary:
+Edit `config/products.json` and restart the app to apply catalogue changes. The root `products.json` is used only when the config catalogue is absent. Defaults are deliberately preliminary:
 
 | Setting | Default |
 |---|---|
@@ -170,7 +170,8 @@ okja/
       bases.scad          Reusable base geometry
       lettering.scad      Reusable text geometry
     products/
-      keyring.scad        Demonstration generic OpenSCAD product
+      keyring.scad        Generic OpenSCAD keyring
+      garden_marker.scad  Generic OpenSCAD garden marker
   examples/
     orders.csv            Valid sample batch
     invalid_orders.csv    Physical-fit rejection examples

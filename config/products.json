@@ -114,5 +114,89 @@
       "valid_nonempty_geometry",
       "printer_build_dimensions"
     ]
+  },
+  "garden_marker": {
+    "label": "Garden Marker",
+    "description": "A personalised raised-letter marker with an integrated stake.",
+    "renderer": "openscad",
+    "model": "models/products/garden_marker.scad",
+    "fields": {
+      "plant": {
+        "label": "Plant",
+        "type": "text",
+        "default": "Thyme",
+        "max_length": 15
+      },
+      "font": {
+        "label": "Font",
+        "type": "select",
+        "options": [
+          "Liberation Serif:style=Bold",
+          "Liberation Sans:style=Bold",
+          "DejaVu Sans:style=Bold",
+          "DejaVu Serif:style=Bold"
+        ],
+        "default": "Liberation Serif:style=Bold"
+      },
+      "width": {
+        "label": "Marker width (mm)",
+        "type": "number",
+        "min": 50,
+        "max": 120,
+        "default": 90,
+        "step": 1
+      },
+      "height": {
+        "label": "Marker height (mm)",
+        "type": "number",
+        "min": 24,
+        "max": 40,
+        "default": 34,
+        "step": 1
+      },
+      "stake_length": {
+        "label": "Stake length (mm)",
+        "type": "number",
+        "min": 40,
+        "max": 140,
+        "default": 95,
+        "step": 1
+      },
+      "thickness": {
+        "label": "Thickness (mm)",
+        "type": "number",
+        "min": 2,
+        "max": 6,
+        "default": 3.2,
+        "step": 0.2
+      },
+      "relief": {
+        "label": "Raised detail (mm)",
+        "type": "number",
+        "min": 0.4,
+        "max": 2,
+        "default": 0.8,
+        "step": 0.1
+      },
+      "font_size": {
+        "label": "Letter size (mm)",
+        "type": "number",
+        "min": 8,
+        "max": 18,
+        "default": 13,
+        "step": 0.5
+      }
+    },
+    "constraints": {
+      "max_quantity": 100,
+      "max_dimensions_mm": [120, 180, 8]
+    },
+    "defaults": {
+      "mode": "model"
+    },
+    "quality_checks": [
+      "valid_nonempty_geometry",
+      "printer_build_dimensions"
+    ]
   }
 }
